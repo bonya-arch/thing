@@ -1,0 +1,367 @@
+print("[bonya crosshairs] 1. starting...")
+
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local CoreGui = game:GetService("CoreGui")
+local StarterGui = game:GetService("StarterGui")
+local GuiService = game:GetService("GuiService")
+local HttpService = game:GetService("HttpService")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+
+local SAVE_FILE = "bonya_crosshair_last.json"
+
+local repo = "https://raw.githubusercontent.com/deividcomsono/Obsidian/refs/heads/main/"
+local okLib, Library = pcall(function()
+	return loadstring(game:HttpGet(repo .. "Library.lua"))()
+end)
+
+if not okLib or type(Library) ~= "table" then
+	print("[bonya crosshairs] FAILED Library: " .. tostring(Library))
+	return
+end
+print("[bonya crosshairs] 2. Library loaded")
+
+local okWin, Window = pcall(function()
+	return Library:CreateWindow({
+		Title = "bonya crosshairs",
+		Footer = "presets | press P to toggle",
+		Center = true,
+		AutoShow = true,
+	})
+end)
+
+if not okWin or not Window then
+	print("[bonya crosshairs] FAILED CreateWindow: " .. tostring(Window))
+	return
+end
+print("[bonya crosshairs] 3. Window created")
+
+local function safeAddTab(name, icon)
+	local ok, tab = pcall(function()
+		return Window:AddTab(name, icon)
+	end)
+	if ok and tab then
+		return tab
+	end
+	local okFallback, tabFallback = pcall(function()
+		return Window:AddTab(name)
+	end)
+	return okFallback and tabFallback or nil
+end
+
+local function notifySafe(msg)
+	pcall(function()
+		if type(Library.Notify) == "function" then
+			Library:Notify(msg)
+		end
+	end)
+end
+
+local function getObsidianGui()
+	for _, gui in ipairs(CoreGui:GetChildren()) do
+		if gui:IsA("ScreenGui") and (gui.Name == "Obsidian" or gui:FindFirstChildWhichIsA("Frame")) then
+			if gui ~= playerGui:FindFirstChild("Obsidian") then
+				return gui
+			end
+		end
+	end
+	if typeof(gethui) == "function" then
+		local ok, hui = pcall(gethui)
+		if ok and hui then
+			for _, gui in ipairs(hui:GetChildren()) do
+				if gui:IsA("ScreenGui") then
+					return gui
+				end
+			end
+		end
+	end
+	return playerGui:FindFirstChild("Obsidian")
+end
+
+local uiVisible = true
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+	if gameProcessed then return end
+	if input.KeyCode == Enum.KeyCode.P then
+		uiVisible = not uiVisible
+		pcall(function()
+			if Library.Toggle then
+				Library:Toggle()
+			end
+		end)
+		local obsGui = getObsidianGui()
+		if obsGui and obsGui:IsA("ScreenGui") then
+			obsGui.Enabled = uiVisible
+		end
+	end
+end)
+
+local MainTab = safeAddTab("Crosshairs", "crosshair")
+local WorldTab = safeAddTab("World", "globe")
+if not MainTab then
+	print("[bonya crosshairs] FAILED MainTab")
+	return
+end
+local PresetBox = MainTab:AddLeftGroupbox("Presets")
+print("[bonya crosshairs] 4. Tabs & PresetBox ready")
+
+local trackedInstances = {}
+local trackedDrawings = {}
+local protectedRoots = {}
+
+local protectedNames = {
+	Chat = true,
+	BubbleChat = true,
+	ExperienceChat = true,
+	Freecam = true,
+	TopBarApp = true,
+	RobloxGui = true,
+}
+
+if typeof(Drawing) == "table" and typeof(Drawing.new) == "function" then
+	local oldDrawingNew = Drawing.new
+	Drawing.new = function(drawingType)
+		local obj = oldDrawingNew(drawingType)
+		table.insert(trackedDrawings, obj)
+		return obj
+	end
+end
+
+local function collectRoots()
+	local roots = { playerGui, StarterGui }
+	pcall(function()
+		table.insert(roots, CoreGui)
+	end)
+	if typeof(gethui) == "function" then
+		local ok, hui = pcall(gethui)
+		if ok and hui then
+			table.insert(roots, hui)
+		end
+	end
+	return roots
+end
+
+local function refreshProtectedRoots()
+	table.clear(protectedRoots)
+	local obsGui = getObsidianGui()
+	if obsGui then
+		protectedRoots[obsGui] = true
+		for _, desc in ipairs(obsGui:GetDescendants()) do
+			protectedRoots[desc] = true
+		end
+	end
+end
+
+local function isProtectedInstance(obj)
+	if protectedRoots[obj] then
+		return true
+	end
+	local current = obj
+	while current do
+		if protectedNames[current.Name] then
+			return true
+		end
+		current = current.Parent
+	end
+	return false
+end
+
+local function restoreCoreUi()
+	pcall(function()
+		StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.Chat, true)
+	end)
+end
+
+local function snapshotInstances()
+	refreshProtectedRoots()
+	local map = {}
+	for _, root in ipairs(collectRoots()) do
+		for _, obj in ipairs(root:GetDescendants()) do
+			if not isProtectedInstance(obj) then
+				map[obj] = true
+			end
+		end
+	end
+	return map
+end
+
+local function captureNewInstances(beforeMap)
+	refreshProtectedRoots()
+	for _, root in ipairs(collectRoots()) do
+		for _, obj in ipairs(root:GetDescendants()) do
+			if not beforeMap[obj] and not isProtectedInstance(obj) then
+				table.insert(trackedInstances, obj)
+			end
+		end
+	end
+end
+
+local function unloadPreviousCrosshair()
+	refreshProtectedRoots()
+
+	for i = #trackedDrawings, 1, -1 do
+		local d = trackedDrawings[i]
+		pcall(function()
+			if d and d.Remove then
+				d:Remove()
+			elseif d and d.Destroy then
+				d:Destroy()
+			end
+		end)
+	end
+	table.clear(trackedDrawings)
+
+	for i = #trackedInstances, 1, -1 do
+		local obj = trackedInstances[i]
+		if typeof(obj) == "Instance" and not isProtectedInstance(obj) then
+			pcall(function()
+				if obj:IsA("GuiButton") then
+					obj.Modal = false
+				end
+				obj:Destroy()
+			end)
+		end
+	end
+	table.clear(trackedInstances)
+
+	pcall(function()
+		GuiService.SelectedObject = nil
+	end)
+
+	restoreCoreUi()
+end
+
+local function saveLastPreset(presetName)
+	if typeof(writefile) ~= "function" then
+		return
+	end
+	pcall(function()
+		local payload = HttpService:JSONEncode({ lastPreset = presetName })
+		writefile(SAVE_FILE, payload)
+	end)
+end
+
+local function loadSavedPresetName()
+	if typeof(isfile) ~= "function" or typeof(readfile) ~= "function" then
+		return nil
+	end
+	local ok, result = pcall(function()
+		if not isfile(SAVE_FILE) then
+			return nil
+		end
+		local decoded = HttpService:JSONDecode(readfile(SAVE_FILE))
+		if type(decoded) == "table" and type(decoded.lastPreset) == "string" then
+			return decoded.lastPreset
+		end
+		return nil
+	end)
+	return ok and result or nil
+end
+
+local presets = {
+	{
+		Name = "yokai modded",
+		Url = "https://raw.githubusercontent.com/bonya-arch/idk/refs/heads/main/idk",
+	},
+	{
+		Name = "yokai white",
+		Url = "https://raw.githubusercontent.com/bonya-arch/idk/refs/heads/main/idk%202",
+	},
+	{
+		Name = "yokai normal",
+		Url = "https://pastefy.app/XVd51sjt/raw",
+	},
+	{
+		Name = "yokai extra",
+		Url = "https://raw.githubusercontent.com/bonya-arch/corsshair/refs/heads/main/script",
+	},
+	{
+		Name = "cross",
+		Url = "https://raw.githubusercontent.com/bonya-arch/corsshair/refs/heads/main/refji",
+	},
+}
+
+local presetsByName = {}
+for _, preset in ipairs(presets) do
+	presetsByName[preset.Name] = preset
+end
+
+local function runPresetScript(preset)
+	local source
+	local okFetch, errFetch = pcall(function()
+		source = game:HttpGet(preset.Url)
+	end)
+	if not okFetch or type(source) ~= "string" or #source == 0 then
+		print("[bonya crosshairs] HttpGet failed for " .. preset.Name .. ": " .. tostring(errFetch))
+		notifySafe("HttpGet failed: " .. preset.Name)
+		return false
+	end
+
+	local fn, compileErr = loadstring(source)
+	if not fn then
+		print("[bonya crosshairs] loadstring failed for " .. preset.Name .. ": " .. tostring(compileErr))
+		notifySafe("Compile failed: " .. preset.Name)
+		return false
+	end
+
+	local okRun, runErr = pcall(fn)
+	if not okRun then
+		print("[bonya crosshairs] runtime error in " .. preset.Name .. ": " .. tostring(runErr))
+		notifySafe("Runtime error: " .. preset.Name)
+		return false
+	end
+
+	return true
+end
+
+local function equipPreset(preset, shouldSave)
+	if not preset then return end
+	if shouldSave ~= false then
+		saveLastPreset(preset.Name)
+	end
+
+	unloadPreviousCrosshair()
+
+	local beforeMap = snapshotInstances()
+	if not runPresetScript(preset) then
+		return
+	end
+
+	captureNewInstances(beforeMap)
+	task.delay(0.25, function()
+		captureNewInstances(beforeMap)
+	end)
+	task.delay(1, function()
+		captureNewInstances(beforeMap)
+	end)
+end
+
+for _, preset in ipairs(presets) do
+	PresetBox:AddButton({
+		Text = preset.Name,
+		Func = function()
+			equipPreset(preset, true)
+		end,
+	})
+end
+
+PresetBox:AddButton({
+	Text = "unload crosshair",
+	Func = function()
+		unloadPreviousCrosshair()
+		saveLastPreset("")
+	end,
+})
+
+local savedName = loadSavedPresetName()
+if savedName == "yokai refji" then
+	savedName = "cross"
+end
+if savedName and savedName ~= "" and presetsByName[savedName] then
+	task.defer(function()
+		equipPreset(presetsByName[savedName], false)
+	end)
+end
+
+print("[bonya crosshairs] 5. script finished setup")
